@@ -337,7 +337,10 @@
       start_time: row.start_time,
       end_time: row.end_time || null,
       fee_cents: row.drop_in_fee_cents,
-      bulk_fee_cents: (typeof row.drop_in_bulk_fee_cents === 'number') ? row.drop_in_bulk_fee_cents : null
+      bulk_fee_cents: (typeof row.drop_in_bulk_fee_cents === 'number') ? row.drop_in_bulk_fee_cents : null,
+      // Added from "Already came?": a class that had already started. Only these
+      // may be paid for after the start; any other line leaves the cart then.
+      late: isPast(row.date, row.start_time)
     });
     writeCart(cart);
     return 'ok';
@@ -493,8 +496,10 @@
     var dropped = [];
     var kept = cart.filter(function (l) {
       // A date past the pay-late window can never be bought, whichever week
-      // is on screen. Without this it sat in the cart forever.
-      if (isGone(l.date, l.start_time)) { dropped.push(l.name); return false; }
+      // is on screen. Without this it sat in the cart forever. A line added
+      // ahead whose class has since started leaves too: it was never paid
+      // for, and the dancer may not have come (second look 2026-12-02).
+      if (isGone(l.date, l.start_time) || (isPast(l.date, l.start_time) && !l.late)) { dropped.push(l.name); return false; }
       var r = byKey[l.class_id + '|' + l.occurrence_date];
       // Only prune against rows we actually have data for this week; a line
       // for a different week is left alone here.
@@ -1490,7 +1495,7 @@
     li.appendChild(dt);
     var w = el('span', 'bk-line-w');
     w.appendChild(el('b', '', nm.cls));
-    w.appendChild(el('small', '', (nm.teacher ? nm.teacher + ' · ' : '') + shortDateLabel(d) + ', ' + shortTime(line.start_time)));
+    w.appendChild(el('small', '', (nm.teacher ? nm.teacher + ' · ' : '') + shortDateLabel(d) + ', ' + shortTime(line.start_time) + (line.late ? ' · already came' : '')));
     li.appendChild(w);
     var cents = lineCents(line, active);
     var px = el('span', 'bk-line-px', money(cents));
@@ -2005,6 +2010,15 @@
     elError.hidden = true;
     var cart = readCart();
     if (!cart.length) return;
+    // A class booked ahead that started while the page sat open leaves the
+    // order before it is paid for (only "Already came?" lines pay late).
+    var stale = cart.filter(function (l) { return isPast(l.date, l.start_time) && !l.late; });
+    if (stale.length) {
+      stale.forEach(function (l) { cartRemove(l.class_id, l.occurrence_date); });
+      syncCart();
+      showFormError(elPayBtn, stale[0].name + ' started since you added it, so it left your order. Check the total, then pay.');
+      return;
+    }
 
     // Check every field here, in order, and send the parent to the first gap.
     // The form is novalidate so the browser's own bubbles don't fight ours.
