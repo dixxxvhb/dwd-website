@@ -91,6 +91,13 @@
   // Two calls of 21 days each (the RPC caps one call at 21): six weeks out.
   var FINDER_WINDOW = 21;
 
+  // A class that has started can still be paid for this many days after its
+  // date (NY), for a dancer who came and forgot to pay (Dixon, 2026-12-02).
+  // drop_in_order_create holds the same number (mig 703); public_site_schedule
+  // reads that far back. They show as "Already came?" days ahead of the strip.
+  var PAY_LATE_DAYS = 4;
+  var payLateLive = false;
+
   // ── Elements ──
   var elMain = page.querySelector('[data-sched-main]');
   var elPick = page.querySelector('[data-bk-pick]');
@@ -207,6 +214,22 @@
     if (!dateIso || !startTime) return false;
     var stamp = String(dateIso).slice(0, 10) + ' ' + String(startTime).slice(0, 5);
     return stamp < nyNowStamp();
+  }
+
+  // Started, but still inside the pay-late window: a dancer who came can pay.
+  function isPayLate(dateIso, startTime) {
+    if (!payLateLive || !isPast(dateIso, startTime)) return false;
+    return String(dateIso).slice(0, 10) >= payLateFloor();
+  }
+
+  // Started and past the pay-late window: gone for good. (Not tied to
+  // payLateLive, so a reload with ?week= cannot drop a line before the days load.)
+  function isGone(dateIso, startTime) {
+    return isPast(dateIso, startTime) && String(dateIso).slice(0, 10) < payLateFloor();
+  }
+
+  function payLateFloor() {
+    return toIso(addDays(localDate(nyTodayIso()), -PAY_LATE_DAYS));
   }
 
   // Rows a visitor can still act on: not started yet, Monday to Thursday.
@@ -461,14 +484,15 @@
     rows.forEach(function (r) { byKey[r.class_id + '|' + r.occurrence_date] = r; });
     var dropped = [];
     var kept = cart.filter(function (l) {
-      // A date that has already started can never be bought, whichever week
+      // A date past the pay-late window can never be bought, whichever week
       // is on screen. Without this it sat in the cart forever.
-      if (isPast(l.date, l.start_time)) { dropped.push(l.name); return false; }
+      if (isGone(l.date, l.start_time)) { dropped.push(l.name); return false; }
       var r = byKey[l.class_id + '|' + l.occurrence_date];
       // Only prune against rows we actually have data for this week; a line
       // for a different week is left alone here.
       if (!r) return true;
-      var stillGood = r.drop_in_open && r.spots_left !== 0;
+      // A class that already started has no seat to run out of: she came.
+      var stillGood = r.drop_in_open && (r.spots_left !== 0 || isPast(r.date, r.start_time));
       if (!stillGood) dropped.push(l.name);
       return stillGood;
     });
@@ -1014,6 +1038,20 @@
     });
     keys.sort();
     var days = keys.map(function (d) { return { key: d, date: d, rows: byDate[d].sort(byStart), tg: false }; });
+    // Classes that already met in the last PAY_LATE_DAYS days lead the strip,
+    // oldest first, for a dancer who came and still needs to pay.
+    var came = {}, cameKeys = [];
+    rows.forEach(function (r) {
+      if (!r || !r.class_id || !r.date || !r.start_time || !r.drop_in_open || isTgRow(r)) return;
+      if (!isPayLate(r.date, r.start_time)) return;
+      var d = String(r.date).slice(0, 10);
+      if (!came[d]) { came[d] = []; cameKeys.push(d); }
+      came[d].push(r);
+    });
+    cameKeys.sort();
+    days = cameKeys.map(function (d) {
+      return { key: 'came-' + d, date: d, rows: came[d].sort(byStart), tg: false, came: true };
+    }).concat(days);
     if (tgRows.length && nyTodayIso() <= TG_LAST) {
       tgRows.sort(byStart);
       var tgDay = { key: 'tg', date: String(tgRows[0].date).slice(0, 10), rows: tgRows, tg: true };
@@ -1039,11 +1077,14 @@
     if (want) dayList.forEach(function (d) { if (!found && (d.key === want || (want !== 'tg' && d.tg && d.rows.some(function (r) { return String(r.date).slice(0, 10) === want; })))) found = d; });
     if (!found && slug) {
       dayList.forEach(function (d) {
-        if (found) return;
+        if (found || d.came) return;
         if (d.rows.some(function (r) { return slugify(splitName(r.name).cls) === slug || slugify(r.name) === slug; })) found = d;
       });
     }
     if (!found) dayList.forEach(function (d) { if (!found && d.tg) found = d; });
+    // Days already gone open only when asked for: the page still starts on
+    // the next class a family can come to.
+    if (!found) dayList.forEach(function (d) { if (!found && !d.came) found = d; });
     if (!found) found = dayList[0] || null;
     dayKey = found ? found.key : null;
   }
@@ -1051,7 +1092,8 @@
   function dayInOrder(day, cart) {
     return cart.some(function (l) {
       if (day.tg) return isTgRow(l);
-      return String(l.date).slice(0, 10) === day.date && !isTgRow(l);
+      if (String(l.date).slice(0, 10) !== day.date || isTgRow(l)) return false;
+      return !!day.came === isPast(l.date, l.start_time);
     });
   }
 
@@ -1064,24 +1106,26 @@
     if (!elStrip) return;
     elStrip.innerHTML = '';
     var cart = readCart();
-    var lastMonth = -1, tiles = null;
+    var lastGroup = null, tiles = null;
     dayList.forEach(function (day) {
       var d = localDate(day.date);
-      if (d.getMonth() !== lastMonth) {
-        lastMonth = d.getMonth();
-        var grp = el('div', 'bk-grp');
-        grp.appendChild(el('p', 'bk-grp-l', MONTHS_LONG[lastMonth]));
+      // Days already gone get their own group; the rest group by month.
+      var group = day.came ? 'came' : 'm' + d.getMonth();
+      if (group !== lastGroup) {
+        lastGroup = group;
+        var grp = el('div', 'bk-grp' + (day.came ? ' bk-grp--came' : ''));
+        grp.appendChild(el('p', 'bk-grp-l', day.came ? 'Already came?' : MONTHS_LONG[d.getMonth()]));
         tiles = el('div', 'bk-tiles');
         grp.appendChild(tiles);
         elStrip.appendChild(grp);
       }
       var on = day.key === dayKey;
-      var b = el('button', 'bk-tile' + (day.tg ? ' bk-tile--tg' : '') + (on ? ' is-on' : ''));
+      var b = el('button', 'bk-tile' + (day.tg ? ' bk-tile--tg' : '') + (day.came ? ' bk-tile--came' : '') + (on ? ' is-on' : ''));
       b.type = 'button';
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', on ? 'true' : 'false');
       b.setAttribute('data-bk-day', day.key);
-      b.setAttribute('data-track', 'bk-day:' + (day.tg ? 'tg' : day.date));
+      b.setAttribute('data-track', 'bk-day:' + (day.tg ? 'tg' : (day.came ? 'came-' : '') + day.date));
       var n = day.rows.length;
       if (day.tg) {
         b.appendChild(el('span', 'bk-tile-dw', TG_SHORT.toUpperCase()));
@@ -1097,8 +1141,8 @@
       } else {
         b.appendChild(el('span', 'bk-tile-dw', DAY_SHORT[d.getDay()].toUpperCase()));
         b.appendChild(el('span', 'bk-tile-dn', String(d.getDate())));
-        b.appendChild(el('span', 'bk-tile-ct', n + (n === 1 ? ' class' : ' classes')));
-        b.setAttribute('aria-label', DAY_NAMES_LONG[d.getDay()] + ' ' + MONTHS_LONG[d.getMonth()] + ' ' + d.getDate() + ', ' + n + (n === 1 ? ' class' : ' classes'));
+        b.appendChild(el('span', 'bk-tile-ct', day.came ? 'Pay late' : n + (n === 1 ? ' class' : ' classes')));
+        b.setAttribute('aria-label', DAY_NAMES_LONG[d.getDay()] + ' ' + MONTHS_LONG[d.getMonth()] + ' ' + d.getDate() + ', ' + (day.came ? 'already happened, pay for a class you came to' : n + (n === 1 ? ' class' : ' classes')));
       }
       if (dayInOrder(day, cart)) {
         var dot = el('span', 'bk-tile-dot');
@@ -1153,7 +1197,9 @@
     opts = opts || {};
     var isTg = isTgRow(r);
     var nm = splitName(r.name);
-    var full = r.spots_left === 0;
+    // A class that already met is never "full" here: the dancer came.
+    var gone = isPast(r.date, r.start_time);
+    var full = r.spots_left === 0 && !gone;
     var added = !full && cartHas(r.class_id, r.occurrence_date);
     var li = el('div', 'bk-row' + (added ? ' is-on' : '') + (full ? ' is-full' : ''));
     li.setAttribute('data-slug', slugify(nm.cls));
@@ -1196,7 +1242,7 @@
     li.appendChild(main);
 
     var price = el('p', 'bk-px', money(r.drop_in_fee_cents));
-    if (typeof r.spots_left === 'number' && r.spots_left >= 1 && r.spots_left <= 3) {
+    if (!gone && typeof r.spots_left === 'number' && r.spots_left >= 1 && r.spots_left <= 3) {
       price.appendChild(el('small', '', r.spots_left + (r.spots_left === 1 ? ' spot left' : ' spots left')));
     }
     li.appendChild(price);
@@ -1296,10 +1342,12 @@
     } else {
       var d = localDate(day.date);
       head.appendChild(el('h3', '', DAY_NAMES_LONG[d.getDay()] + ', ' + MONTHS_LONG[d.getMonth()] + ' ' + d.getDate()));
-      head.appendChild(el('p', '', day.rows.length + (day.rows.length === 1 ? ' class' : ' classes') + ' with open spots'));
+      head.appendChild(el('p', '', day.came
+        ? 'Came to class and didn’t get to pay? Add it here and check out. Classes stay open to pay for ' + word(PAY_LATE_DAYS) + ' days after.'
+        : day.rows.length + (day.rows.length === 1 ? ' class' : ' classes') + ' with open spots'));
     }
     elPanel.appendChild(head);
-    var deal = dealLine();
+    var deal = day.came ? null : dealLine();
     if (deal) elPanel.appendChild(deal);
 
     if (day.tg) {
@@ -1334,10 +1382,11 @@
       if (after) elPanel.appendChild(nextDayButton('Weekly classes pick up again', after));
     } else {
       var list = el('div', 'bk-rows');
-      day.rows.forEach(function (r) { list.appendChild(rowEl(r, { chips: true })); });
+      day.rows.forEach(function (r) { list.appendChild(rowEl(r, { chips: !day.came })); });
       elPanel.appendChild(list);
       var idx = dayList.indexOf(day);
-      if (idx >= 0 && dayList[idx + 1]) elPanel.appendChild(nextDayButton('Next class day', dayList[idx + 1]));
+      var nextDay = idx >= 0 ? dayList[idx + 1] : null;
+      if (nextDay) elPanel.appendChild(nextDayButton(day.came && !nextDay.came ? 'Book an upcoming class' : 'Next class day', nextDay));
     }
   }
 
@@ -1361,7 +1410,8 @@
     if (cartHas(r.class_id, r.occurrence_date)) {
       cartRemove(r.class_id, r.occurrence_date);
     } else {
-      if (r.spots_left === 0) return;
+      if (r.spots_left === 0 && !isPast(r.date, r.start_time)) return;
+      if (isGone(r.date, r.start_time)) return;
       var full = readCart().length >= MAX_LINES;
       var clash = full ? null : cartClash(r);
       if (full || clash) {
@@ -1600,9 +1650,18 @@
     var a0 = toIso(today), a1 = toIso(addDays(today, FINDER_WINDOW - 1));
     var b0 = toIso(addDays(today, FINDER_WINDOW)), b1 = toIso(addDays(today, FINDER_WINDOW * 2 - 1));
 
-    Promise.all([fetchWeek(a0, a1), fetchWeek(b0, b1)]).then(function (res) {
+    // The last PAY_LATE_DAYS days, for a dancer who came and still owes. A
+    // refusal here (an older database that reads only from yesterday) costs
+    // nothing: the strip just starts at today.
+    var p0 = toIso(addDays(today, -PAY_LATE_DAYS)), p1 = toIso(addDays(today, -1));
+    var past = fetchWeek(p0, p1).catch(function () { return null; });
+
+    Promise.all([fetchWeek(a0, a1), fetchWeek(b0, b1), past]).then(function (res) {
       if (seq !== daySeq) return;
-      var rows = (res[0] || []).concat(res[1] || []);
+      // Pay-late days show only when the database answered for them: it
+      // would refuse a started class at checkout otherwise.
+      payLateLive = res[2] !== null;
+      var rows = (res[2] || []).concat(res[0] || [], res[1] || []);
       var demo = tgDemoRows();
       if (demo.length) rows = rows.filter(function (r) { return !isTgRow(r); }).concat(demo);
       applyBulkMin(rows);

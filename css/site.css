@@ -9990,6 +9990,14 @@ html.menu-open .mob-cta { display: none !important; }
 .bk-tile.is-on .bk-tile-ct { color: var(--ivory, #FAF3E8); }
 .bk-tile-dot { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--pink, #FF7AA2); }
 .bk-tile.is-skel { height: 74px; opacity: 0.55; cursor: default; }
+/* "Already came?": the last four days, for a dancer who came and still owes
+   (Dixon, 2026-12-02). Outlined, not filled, so they read as gone, not open. */
+.bk-grp--came { padding-right: 20px; border-right: 1px solid var(--bk-line-2); }
+.bk-grp--came .bk-grp-l { color: var(--terra-light, #e08a76); }
+.bk-tile--came { background: transparent; border: 1.5px dashed var(--bk-line-2); }
+.bk-tile--came .bk-tile-dn { color: var(--bk-muted); }
+.bk-tile--came.is-on { background: var(--bk-card); border-style: solid; }
+.bk-tile--came.is-on .bk-tile-dn { color: var(--ivory, #FAF3E8); }
 .bk-arrow {
   position: absolute;
   right: -18px;
