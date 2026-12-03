@@ -10028,6 +10028,9 @@ html.menu-open .mob-cta { display: none !important; }
   color: var(--ivory, #FAF3E8);
 }
 .bk-ph p { margin: 0; font-family: var(--font-body); font-size: 14.5px; color: var(--bk-muted); }
+/* An "Already came?" day: its sentence is longer, so it sits under the date. */
+.bk-ph--came { flex-direction: column; gap: 6px; }
+.bk-ph--came p { max-width: 46ch; }
 .bk-deal {
   display: flex;
   gap: 12px;

@@ -397,9 +397,16 @@
     return /\b(room|studio)\b/i.test(r) ? r : r + ' room';
   }
 
-  // The cart hit the threshold, so every line that has a bulk price takes it.
+  // A class paid for after it met keeps its full price and does not count
+  // toward the bulk price (mig 703 prices it the same way): the bulk price is
+  // for booking ahead, and a late line then matches the fee logged at the door.
+  function bulkPart(cart) {
+    return cart.filter(function (l) { return !isPast(l.date, l.start_time); });
+  }
+
+  // The cart hit the threshold, so every upcoming line with a bulk price takes it.
   function bulkActive(cart) {
-    return cart.length >= DROP_IN_BULK_MIN;
+    return bulkPart(cart).length >= DROP_IN_BULK_MIN;
   }
 
   function anyBulk(cart) {
@@ -407,7 +414,7 @@
   }
 
   function lineCents(line, active) {
-    if (active && typeof line.bulk_fee_cents === 'number') return line.bulk_fee_cents;
+    if (active && typeof line.bulk_fee_cents === 'number' && !isPast(line.date, line.start_time)) return line.bulk_fee_cents;
     return line.fee_cents || 0;
   }
 
@@ -431,6 +438,7 @@
   // Amounts come from the cart (2026-10-30), never a literal; a cart mixing
   // two bulk prices keeps the general wording.
   function bulkNoteText(cart) {
+    cart = bulkPart(cart);
     if (!cart.length || !anyBulk(cart)) return '';
     var each = sharedBulkCents(cart);
     if (cart.length >= DROP_IN_BULK_MIN) {
@@ -1331,7 +1339,7 @@
       elPanel.appendChild(p);
       return;
     }
-    var head = el('div', 'bk-ph');
+    var head = el('div', 'bk-ph' + (day.came ? ' bk-ph--came' : ''));
     if (day.tg) {
       var mornings = {};
       day.rows.forEach(function (r) { mornings[String(r.date).slice(0, 10)] = true; });
@@ -1498,6 +1506,9 @@
   }
 
   function meterText(cart) {
+    var all = cart;
+    cart = bulkPart(cart);
+    if (all.length && !cart.length) return '';
     if (!anyBulk(cart) && cart.length) return '';
     if (cart.length >= 2) return bulkNoteText(cart);
     var need = DROP_IN_BULK_MIN - cart.length;
@@ -1507,6 +1518,14 @@
   }
 
   function meterEl(cart, cls) {
+    var all = cart;
+    cart = bulkPart(cart);
+    if (all.length && !cart.length) {
+      // Only classes paid late: no discount to work toward.
+      var none = el('div', cls || 'bk-meter');
+      none.hidden = true;
+      return none;
+    }
     var won = cart.length >= DROP_IN_BULK_MIN && anyBulk(cart);
     var m = el('div', (cls || 'bk-meter') + (won ? ' is-won' : ''));
     var bars = el('span', 'bk-bars');
